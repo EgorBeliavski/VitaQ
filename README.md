@@ -1,198 +1,191 @@
-# VitaQ
-A high-performance, general-purpose object pool for .NET with cleanup policies and metrics support.
-## Table of Contents
-- [✨ Features](#-features)
-- [📦 Installation](#-installation)
-- [🚀 Quick Start](#-quick-start)
-- [⚙️ API Levels: Safe & Unsafe](#️-api-levels-safe--unsafe)
-- [🔗 Dependency Injection](#-dependency-injection)
-- [🔧 Configuration](#-configuration)
-- [📊 Metrics](#-metrics)
-- [⚠️ Common Pitfalls](#️-common-pitfalls)
-- [🤝 Contributing](#-contributing)
-- [📄 License](#-license)
+# VitaQ.ObjectPool
 
-## ✨ Features
-    🚀 High Performance: Minimal overhead via ConcurrentQueue<T> and Interlocked operations.
-    🧹 Automatic Cleanup: Objects are reset (Clear(), Length = 0) before returning to the pool.
-    📊 Built-in Metrics: Track Hits, Misses, and ActiveCount to monitor pool efficiency.
-    ⚙️ Flexible Design: Use specialized pools (StringBuilderPool, ListPool<T>) or build your own with ObjectPool<T>.
-    🔥 Warmup Support: PreWarm(count) to pre-allocate objects and avoid cold-start misses.
-    🔒 Safe by Default: Get() + using pattern guarantees return, even on exceptions.
-    🧵 Thread-Safe: All operations are concurrency-safe out of the box.
+[![CI](https://github.com/EgorBeliavski/VitaQ/actions/workflows/ci.yml/badge.svg)](https://github.com/EgorBeliavski/VitaQ/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/VitaQ.ObjectPool.svg)](https://www.nuget.org/packages/VitaQ.ObjectPool)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## 📦 Installation
-    Install the package via the .NET CLI:
-    ```bash
-    dotnet add package VitaQ.ObjectPool
-    Or via .NET CLI:
-    dotnet add package VitaQ.ObjectPool
+A thread-safe object pool for .NET with automatic cleanup, a safe `using`-based API, built-in OpenTelemetry-compatible metrics and Dependency Injection support. Ready-made pools for `StringBuilder` and `List<T>`.
 
-## 🚀 Quick Start
+## Features
 
-    StringBuilderPool
-        using VitaQ;
-        var pool = new StringBuilderPool();
-        // ✅ Safe API: automatic return via `using`
-        using var sb = pool.Get();
-        sb.Value.Append("Hello, ");
-        sb.Value.AppendLine("World!");
-        Console.WriteLine(sb.Value.ToString());
-        // ← sb is automatically returned to the pool here
+- **Safe by default:** `Get()` + `using` always returns the object, even if an exception is thrown.
+- **Allocation-free `Get()`:** `PooledObject<T>` is a struct and the return callback is created once per pool (covered by a unit test).
+- **Hybrid pooling:** a small per-thread queue for the hot path plus a shared `ConcurrentQueue<T>` for overflow and cross-thread reuse.
+- **Automatic cleanup:** `StringBuilder` is reset (`Length = 0`), `List<T>` is cleared before reuse.
+- **Memory guard:** oversized `StringBuilder` instances (> 5,000,000 chars) are not kept in the pool.
+- **Metrics:** hits, misses and active objects are exposed through `System.Diagnostics.Metrics`.
+- **Warm-up:** `PreWarm(count)` fills the pool in advance to avoid cold-start misses.
+- **DI-ready:** one-line registration for `Microsoft.Extensions.DependencyInjection`.
+- **Tested:** 28 xUnit tests (single-thread, concurrency, limits, DI), run on every push by GitHub Actions.
 
-    ListPool<T>
-        using VitaQ;
-        var pool = new ListPool<int>();
-        using var list = pool.Get();
-        list.Value.Add(1);
-        list.Value.Add(2);
-        list.Value.Add(3);
-        // Use the list...
-        // ← automatically returned on dispose
+## Installation
 
-## ⚙️ API Levels: Safe & Unsafe
+```bash
+dotnet add package VitaQ.ObjectPool
+```
 
-Safe API (Recommended)
-    Use Get() + using for guaranteed, exception-safe return:
-    
-    using var sb = pool.Get();
-    sb.Value.Append("data");
-    // ← auto-return on scope exit
-    Benefits:
-    No risk of forgetting to return the object
-    Works with try/finally under the hood
-    Detected by static analyzers (CA2000)
-Unsafe API (Advanced)
-    Manual Borrow()/Return() — use only if you've measured allocations and confirmed the need:
-    
-    var sb = pool.Borrow();
-    try 
+Targets `net8.0`.
+
+## Quick start
+
+### StringBuilder
+
+```csharp
+using VitaQ;
+
+var pool = new StringBuilderPool();
+
+using var sb = pool.Get();
+sb.Value.Append("Hello, ");
+sb.Value.AppendLine("World!");
+Console.WriteLine(sb.Value.ToString());
+// the builder goes back to the pool here
+```
+
+### List&lt;T&gt;
+
+```csharp
+using VitaQ;
+
+var pool = new ListPool<int>();
+
+using var list = pool.Get();
+list.Value.Add(1);
+list.Value.Add(2);
+// the list is cleared and goes back to the pool here
+```
+
+## Safe and manual API
+
+**Safe API (recommended):** `Get()` returns a `PooledObject<T>`; disposing it returns the object.
+
+```csharp
+using var sb = pool.Get();
+sb.Value.Append("data");
+```
+
+**Manual API:** `Borrow()` / `Return()`. Use it only when `using` does not fit your code, and always return the object in `finally`.
+
+```csharp
+var sb = pool.Borrow();
+try
+{
+    sb.Append("data");
+}
+finally
+{
+    pool.Return(sb);
+}
+```
+
+Forgetting `Return()` means the object is never reused and `app.state.active` keeps growing.
+
+## Dependency Injection
+
+```csharp
+builder.Services.AddStringBuilderPool();
+builder.Services.AddListPool<int>();
+```
+
+Pools are registered as singletons. Inject the interface, not the concrete class:
+
+```csharp
+public class MyService
+{
+    private readonly ISafePool<StringBuilder> _pool;
+
+    public MyService(ISafePool<StringBuilder> pool) => _pool = pool;
+
+    public string Build()
     {
-        sb.Append("data");
+        using var sb = _pool.Get();
+        sb.Value.Append("Data");
+        return sb.Value.ToString();
     }
-    finally 
-    {
-        pool.Return(sb); //  MUST call, or memory leak!
-    }
-    Warning: Forgetting Return() causes pool exhaustion and memory leaks. Always prefer the Safe API.
+}
+```
 
-## 🧹 Clear() Method
-    `Clear()` empties all pools (local + global) and resets metrics.
+## How it works
 
-### Use cases:
-    - ✅ Integration tests (reset state between test runs)
-    - ✅ Graceful shutdown (free memory before process exit)
-    - ✅ Dynamic reconfiguration (rare)
+1. `Borrow()` first looks in the current thread's private queue (no contention).
+2. If it is empty, it tries the shared `ConcurrentQueue<T>`.
+3. If both are empty, a new object is created (a *miss*).
+4. On return the object is cleaned and stored: first in the thread's queue, then in the shared queue, otherwise it is left to the GC.
 
-### ⚠️ Warning:
-    `Clear()` is **not thread-safe** during active use. If called while other threads are borrowing/returning, race conditions may occur. Always ensure the pool is idle before calling `Clear()`.
-## 🔗 Dependency Injection
-VitaQ integrates seamlessly with Microsoft.Extensions.DependencyInjection.
+| Setting | Value | Meaning |
+|---|---|---|
+| Per-thread queue size | 5 | Objects kept per thread |
+| Shared queue size | 100 | Objects kept for all threads |
+| Max `StringBuilder` capacity | 5,000,000 chars | Larger builders are not pooled |
+| Default `StringBuilder` capacity | 256 | Initial capacity of new builders |
 
+These values are currently fixed in the source.
 
-Add to Program.cs (or Startup.cs):
+## Metrics
 
-    builder.Services.AddStringBuilderPool();
-    builder.Services.AddListPool<int>(); // specify your <T> type
+Each pool publishes observable gauges on a `Meter` named `VitaQ`:
 
-Inject the ISafePool<T> interface, never the concrete class:
+| Instrument | Meaning |
+|---|---|
+| `app.state.hits` | Objects reused from the pool. High is good. |
+| `app.state.misses` | New objects created because the pool was empty. High means you should use `PreWarm()`. |
+| `app.state.active` | Objects currently borrowed. Should be close to 0 when idle; constantly growing values point to a leak. |
 
-        public class MyService
-        {
-            private readonly ISafePool<StringBuilder> _pool;
-            public MyService(ISafePool<StringBuilder> pool) => _pool = pool;
+Subscribe with OpenTelemetry:
 
-            public void Process()
-            {
-                using var sb = _pool.Get();
-                sb.Value.Append("Data");
-                // ← auto-returned to pool on dispose
-            }
-        }
-Pools are registered as Singleton (single instance per application lifetime).
-Always depend on ISafePool<T>, not the implementation.
-Use Get() + using → guarantees safe return even on exceptions.
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(m => m.AddMeter("VitaQ"));
+```
 
-## 🔧 Configuration
-    MaxCapacity / MaxCount--5_000_000 / 100_000--Max size for an object to be accepted back into the pool
-    DefaultCapacity--256--Initial capacity for newly created objects
-    MaxPoolSize--100--Maximum items stored in the pool (excess are discarded)
-## 🧵 Thread-Local Behavior
-    VitaQ uses a hybrid pooling strategy:
+The properties `Hits`, `Misses` and `ActiveCount` on the pool classes still work but are marked `[Obsolete]` in favour of the metrics above.
 
-    1. **Per-thread cache**: Each thread has a private queue (default max size: 5 items)
-    2. **Global queue**: Shared `ConcurrentQueue<T>` for overflow and cross-thread distribution
-    3. **Fallback**: If both are empty, a new object is created
+## Warm-up and Clear
 
-### Why this matters:
-    - ✅ Zero contention for hot paths (thread works only with its own cache)
-    - ✅ Better CPU cache locality (LIFO return → reuse "warm" objects)
-    - ✅ Automatic load balancing (overflow spills to global queue)
+```csharp
+pool.PreWarm(10);
+```
 
-### Tuning:
-    - `_localmaxSize` (default: 5): Max items per thread cache. Increase for bursty single-threaded workloads.
-    - `_maxSize` (default: 100): Max items in global queue. Increase for high-concurrency scenarios.
+`PreWarm(count)` creates objects in advance. They do not count as active.
 
-## 📊 Metrics
-    Hits--Objects taken from the pool--High = good reuse, pool is effective
-    Misses--New objects created (pool was empty)--High = increase PreWarm() or MaxPoolSize
-    ActiveCount--Objects currently borrowed (not returned)--Should be ~0 at idle; sustained >0 may indicate leaks
+```csharp
+pool.Clear();
+```
 
-## ⚠️ Common Pitfalls
-    ❌ Don't save .Value outside using
-   
-    StringBuilder leaked;
-    using (var sb = pool.Get())
-    {
-        leaked = sb.Value; // ⚠️ Object returns to pool after this block!
-    }
-    leaked.Append("data"); // ❌ Race condition / data corruption!
+`Clear()` empties the pools and resets the metrics. It is **not thread-safe**: call it only when no other thread is using the pool (for example between integration tests or on shutdown).
 
-    ❌ Don't return external objects
-    
-    var mySb = new StringBuilder();
-    pool.Return(mySb); // ⚠️ Breaks pool contract — avoid
+## Common pitfalls
 
-    ❌Don't use after return
-    
-    using var sb = pool.Get();
-    // ... use sb.Value ...
-    // ← auto-return happens here
+**Do not keep `.Value` after the `using` block.** The object is back in the pool and can be handed to someone else.
 
-    sb.Value.Append("more"); // ObjectDisposedException or race condition
+```csharp
+StringBuilder leaked;
+using (var sb = pool.Get())
+{
+    leaked = sb.Value;
+}
+leaked.Append("data");
+```
 
-## 🤝 Contributing
-Contributions are welcome! To get started:
-    Fork the repository
-    Create a feature branch (git checkout -b feature/amazing-feature)
-    Add tests for new functionality
-    Follow the existing code style and XML documentation conventions
-    Submit a pull request with a clear description
-    Development tips:
-    Run dotnet test before pushing
-    Add benchmarks to BenchmarkDotNet for performance changes
-    Update this README if you change public APIs
+**Do not copy `PooledObject<T>`.** It is a struct: each copy would return the same object, so keep a single handle and dispose it once. Disposing the same variable twice is safe.
 
-## 📄 License
-    Distributed under the MIT License. See LICENSE for more information.
-    MIT License 
+**Do not return objects that did not come from the pool.** `Return()` does not check where an object came from.
 
-    Copyright (c) 2026 Georgie
+**Do not use `.Value` after dispose.** It throws `ObjectDisposedException`.
 
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
+## Building and testing
 
-    The above copyright notice and this permission notice shall be included in all
-    copies or substantial portions of the Software.
+```bash
+dotnet test -c Release
+```
 
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE.
+## Contributing
+
+1. Fork the repository and create a feature branch.
+2. Add tests for new behaviour.
+3. Run `dotnet test -c Release` before opening a pull request.
+4. Update this README if you change the public API.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
