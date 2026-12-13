@@ -1,29 +1,30 @@
-﻿
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
-using System.Text;
-
-
-
 
 namespace VitaQ
 {
     public class ListPool<T> : IAdvanced<List<T>>, ISafePool<List<T>>
     {
-        private const int MaxCount = 100000;
+        private readonly Meter _meter = new("VitaQ", "1.1.0");
 
-        private  readonly Meter _meter = new("VitaQ", "1.1.0");
         private readonly int _localmaxSize = 5;
-        private readonly  ConcurrentQueue<List<T>> _pool = new();
-        private readonly ThreadLocal<Queue<List<T>>> _localpool = new(() => new Queue<List<T>>(), trackAllValues: true);
         private readonly int _maxSize = 100;
 
-        private  int _active;
-        private  int _hits;
-        private  int _misses;
+        private readonly ConcurrentQueue<List<T>> _pool = new();
+
+        private readonly ThreadLocal<Queue<List<T>>> _localpool =
+            new(() => new Queue<List<T>>(), trackAllValues: true);
+
+        private readonly Action<List<T>> _returnAction;
+
+        private int _active;
+        private int _hits;
+        private int _misses;
 
         public ListPool()
         {
+            _returnAction = Return;
+
             _meter.CreateObservableGauge("app.state.active", () => Volatile.Read(ref _active));
             _meter.CreateObservableGauge("app.state.hits", () => Volatile.Read(ref _hits));
             _meter.CreateObservableGauge("app.state.misses", () => Volatile.Read(ref _misses));
@@ -31,33 +32,33 @@ namespace VitaQ
 
         [Obsolete("Use OpenTelemetry metrics 'app.state.active' instead.")]
         public int ActiveCount => Volatile.Read(ref _active);
+
         [Obsolete("Use OpenTelemetry metrics 'app.state.hits' instead.")]
         public int Hits => Volatile.Read(ref _hits);
+
         [Obsolete("Use OpenTelemetry metrics 'app.state.misses' instead.")]
         public int Misses => Volatile.Read(ref _misses);
+
         public PooledObject<List<T>> Get()
         {
-            return new PooledObject<List<T>>(Borrow(), Return);
+            return new PooledObject<List<T>>(Borrow(), _returnAction);
         }
+
         public List<T> Borrow()
         {
-            if (_localpool.Value.Count > 0)
-            {
+            var local = _localpool.Value!;
 
+            if (local.Count > 0)
+            {
                 Interlocked.Increment(ref _hits);
                 Interlocked.Increment(ref _active);
-
-                return _localpool.Value.Dequeue();
-
-
+                return local.Dequeue();
             }
 
             if (_pool.TryDequeue(out var item))
             {
-
                 Interlocked.Increment(ref _hits);
                 Interlocked.Increment(ref _active);
-
                 return item;
             }
 
@@ -65,6 +66,7 @@ namespace VitaQ
             Interlocked.Increment(ref _active);
             return new List<T>();
         }
+
         public void Return(List<T> item)
         {
             if (item == null) return;
@@ -72,13 +74,18 @@ namespace VitaQ
             Interlocked.Decrement(ref _active);
 
             item.Clear();
-            if (_localpool.Value.Count < _localmaxSize)
+            Store(item);
+        }
+
+        private void Store(List<T> item)
+        {
+            var local = _localpool.Value!;
+
+            if (local.Count < _localmaxSize)
             {
-                _localpool.Value.Enqueue(item);
+                local.Enqueue(item);
                 return;
             }
-
-            
 
             if (_pool.Count < _maxSize)
             {
@@ -86,14 +93,12 @@ namespace VitaQ
             }
         }
 
-        
-
         public void PreWarm(int count)
         {
             for (int i = 0; i < count; i++)
             {
-                var newItem = new List<T>();
-                Return(newItem);
+
+                Store(new List<T>());
             }
         }
 
@@ -104,12 +109,10 @@ namespace VitaQ
                 item.Clear();
             }
             while (_pool.TryDequeue(out _)) { }
+
             Interlocked.Exchange(ref _active, 0);
             Interlocked.Exchange(ref _hits, 0);
             Interlocked.Exchange(ref _misses, 0);
         }
-
-       
-
     }
 }

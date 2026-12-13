@@ -1,27 +1,40 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		
 		<TargetFramework>net8.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>VitaQ.ObjectPool</PackageId>
-		<Version>1.1.0</Version>	
+		<Version>1.2.1</Version>
+		<!-- подняли версию: изменились зависимости -->
 		<Authors>Georgie Beliavski</Authors>
 		<Company>VitaQ</Company>
 		<Description>A high-performance, general-purpose object pool for .NET with cleanup policies and metrics support.</Description>
 		<PackageTags>object-pool;performance;memory;thread-safe;StringBuilder;pooling</PackageTags>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<RepositoryUrl>https://github.com/EgorBeliavski/VitaQ.git</RepositoryUrl>
-		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-		<PackageOutputPath>$(SolutionDir)nupkg</PackageOutputPath>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
+
+		<!-- Пакет больше не собирается при каждой сборке и каждом запуске тестов.
+		     Теперь его делаешь осознанно: dotnet pack -c Release -->
+		<GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+		<PackageOutputPath>$(MSBuildThisFileDirectory)nupkg</PackageOutputPath>
 	</PropertyGroup>
+
 	<ItemGroup>
 		<None Include="README.md" Pack="true" PackagePath="\" />
-	
 	</ItemGroup>
+
 	<ItemGroup>
-	  <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.7" />
+		<!-- Тесты и бенчмарки это отдельные проекты, их файлы не должны попадать в библиотеку -->
+		<Compile Remove="tests/**" />
+		<Compile Remove="benchmarks/**" />
 	</ItemGroup>
+
+	<ItemGroup>
+		<!-- 8.0.x: пользователи .NET 8 не будут вынуждены тянуть версию 10 -->
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+		<!-- xunit удалён: он нужен только тестовому проекту -->
+	</ItemGroup>
+
 </Project>
